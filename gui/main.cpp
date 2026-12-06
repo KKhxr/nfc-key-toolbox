@@ -180,6 +180,17 @@ static void OpenLog() {
     );
 }
 
+// 黑底控制台：颜色太暗就等于看不见，这里做个兜底提亮。
+static COLORREF EnsureVisible(COLORREF c) {
+    int lum = (GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114) / 1000;
+    if (lum >= 70) return c;
+    int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
+    if (r + g + b == 0) return RGB(0xC8, 0xC8, 0xC8);   // 纯黑直接换成浅灰
+    // 按比例提到亮度 70
+    double k = 70.0 / (lum == 0 ? 1 : lum);
+    auto up = [&](int v) { int n = (int)(v * k); return n > 255 ? 255 : n; };
+    return RGB(up(r), up(g), up(b));
+}
 static void AppendTermNow(const std::wstring& s, COLORREF color) {
     if (!g.hTerm) return;
     int len = GetWindowTextLengthW(g.hTerm);
@@ -188,7 +199,7 @@ static void AppendTermNow(const std::wstring& s, COLORREF color) {
     CHARFORMAT2W cf{};
     cf.cbSize      = sizeof(cf);
     cf.dwMask      = CFM_COLOR;
-    cf.crTextColor = color;
+    cf.crTextColor = EnsureVisible(color);
     SendMessageW(g.hTerm, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
     SendMessageW(g.hTerm, EM_REPLACESEL, FALSE, (LPARAM)s.c_str());
     SendMessageW(g.hTerm, EM_SCROLLCARET, 0, 0);
@@ -786,6 +797,21 @@ static void ShowPage(int index) {
     }
 }
 
+// 控制台默认字符格式：背景是纯黑，默认字色必须显式设为浅色，
+// 否则任何没有单独上色的文本都会变成“黑字黑底”。
+static void ApplyConsoleDefaultFormat() {
+    if (!g.hTerm) return;
+    CHARFORMAT2W cf{};
+    cf.cbSize      = sizeof(cf);
+    cf.dwMask      = CFM_COLOR | CFM_FACE | CFM_SIZE;
+    cf.crTextColor = EnsureVisible(ui::logText);
+    cf.yHeight     = g.termSize * 20;
+    lstrcpynW(cf.szFaceName, L"Consolas", LF_FACESIZE);
+    SendMessageW(g.hTerm, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
+    // 光标处的插入格式也设一遍，保证后续追加也是浅色
+    SendMessageW(g.hTerm, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+}
+
 static void BuildConsole() {
     g.hTerm = CreateWindowExW(
         WS_EX_CLIENTEDGE, MSFTEDIT_CLASS, L"",
@@ -797,6 +823,7 @@ static void BuildConsole() {
     SendMessageW(g.hTerm, EM_SETLIMITTEXT, 0, 0);
     g.termBrush = CreateSolidBrush(ui::logBg);
     ApplyFonts();
+    ApplyConsoleDefaultFormat();
 }
 
 static void ApplyFonts() {
@@ -809,6 +836,7 @@ static void ApplyFonts() {
         );
         SendMessageW(g.hTerm, WM_SETFONT, (WPARAM)g.termFont, TRUE);
         SendMessageW(g.hTerm, EM_SETBKGNDCOLOR, 0, (LPARAM)ui::logBg);
+        ApplyConsoleDefaultFormat();
         InvalidateRect(g.hTerm, nullptr, TRUE);
     }
 }
@@ -1360,6 +1388,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
         case IDC_BTN_CLEAR:
             SetWindowTextW(g.hTerm, L"");
+            ApplyConsoleDefaultFormat();
             return 0;
         case IDC_BTN_LOG:
         case IDC_P3_SAVELOG:
@@ -1473,7 +1502,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             cc.rgbResult    = g.termColor;
             cc.Flags        = CC_FULLOPEN | CC_RGBINIT;
             if (ChooseColorW(&cc)) {
-                g.termColor = cc.rgbResult;
+                g.termColor = EnsureVisible(cc.rgbResult);
                 InvalidateRect(g.hTerm, nullptr, TRUE);
                 SaveSettings();
             }

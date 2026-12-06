@@ -199,7 +199,7 @@ void ShowAboutDialog(HWND owner) {
                                L"Microsoft YaHei UI");
 
     st.lines = {
-        L"版本：1.0.0（GUI + nfc-staticnested-plus）",
+        L"版本：1.0.1（GUI + nfc-staticnested-plus）",
         L"",
         L"本程序是二次开发版本，不是上游原版，基于以下开源项目：",
         L"  · nfc-staticnested（RedbeanW44602，GPL-3.0）：staticnested 攻击与 libnfc 封装。"
