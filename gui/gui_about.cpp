@@ -220,7 +220,7 @@ void ShowAboutDialog(HWND owner) {
         {L"B 站介绍视频：BV17wC3zXEKM", L"https://www.bilibili.com/video/BV17wC3zXEKM/", {}},
         {L"B 站作者主页：space.bilibili.com/3546940740470917", L"https://space.bilibili.com/3546940740470917", {}},
         {L"Gitee 仓库：gitee.com/KKhxr/nfc-key-toolbox", L"https://gitee.com/KKhxr/nfc-key-toolbox", {}},
-        {L"GitHub 仓库：（待填）", L"", {}}
+        {L"GitHub 仓库：github.com/KKhxr/nfc-key-toolbox", L"https://github.com/KKhxr/nfc-key-toolbox", {}}
     };
 
     const int w = 760;
