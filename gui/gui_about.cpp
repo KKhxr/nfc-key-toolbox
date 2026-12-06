@@ -217,10 +217,10 @@ void ShowAboutDialog(HWND owner) {
 
     // 项目地址：填上 URL 即可点击；留空显示为“待填/暂无”。
     st.links = {
+        {L"B 站介绍视频：BV17wC3zXEKM", L"https://www.bilibili.com/video/BV17wC3zXEKM/", {}},
         {L"B 站作者主页：space.bilibili.com/3546940740470917", L"https://space.bilibili.com/3546940740470917", {}},
-        {L"GitHub 仓库：（待填）", L"", {}},
-        {L"Gitee 仓库：（待填）", L"", {}},
-        {L"B 站介绍视频：暂无", L"", {}}
+        {L"Gitee 仓库：gitee.com/KKhxr/nfc-key-toolbox", L"https://gitee.com/KKhxr/nfc-key-toolbox", {}},
+        {L"GitHub 仓库：（待填）", L"", {}}
     };
 
     const int w = 760;

@@ -8,10 +8,10 @@
 
 | 平台 | 地址 |
 | --- | --- |
+| B 站介绍视频 | <https://www.bilibili.com/video/BV17wC3zXEKM/> |
 | B 站作者主页 | <https://space.bilibili.com/3546940740470917> |
-| GitHub 仓库 | *（待填）* |
-| Gitee 仓库 | *（待填）* |
-| B 站介绍视频 | 暂无 |
+| Gitee 仓库 | <https://gitee.com/KKhxr/nfc-key-toolbox> |
+| GitHub 仓库 | *（待建）* |
 
 ## 相对上游多了什么
 
