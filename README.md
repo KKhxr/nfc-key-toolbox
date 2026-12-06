@@ -5,6 +5,60 @@
 
 This project ports the `hf mf staticnested` command from proxmark3 to the libnfc world.
 
+## 适用卡型
+
+本工具覆盖 **Mifare Classic 体系的双攻击路线**，按芯片弱点自动/手动选择：
+
+| 芯片 | 攻击路线 | 工具入口 | 速度 |
+|---|---|---|---|
+| FM11RF08S（复旦，2020 后） | staticnested（静态 nonce） | 多扇区同密钥 / 一键爆破 | 秒级 |
+| FM11RF08 / FM11RF32 / FM1208-10 | 后门密钥 / staticnested | 多扇区同密钥 | 秒级 |
+| 原装 NXP Mifare Classic S50/S70 | nested / HardNested | 高级操作模式 → 破解工具 | 分钟~小时级 |
+| Gen1/Gen2/Gen3 魔术卡 | 无需破解，后门直写 | UID/CUID/FUID 卡操作 | 即时 |
+
+- **静态 nonce 变体**（复旦系）：走本项目的核心优化路线——多扇区联合过滤，
+  最坏情况从 4 小时压到约 6 秒，详见「实测性能」
+- **原装 NXP Classic**：弱点是弱 PRNG 而非静态 nonce，走 nested / HardNested
+  路线（GUI「破解工具」分组内含 HardNested，可在软件设置中切换单线程计算）
+- **不适用**：Mifare Plus（AES）、DESFire、CPU 卡——协议体系不同
+
+**支持卡型范围**：SAK=08 / 18 / 28 的卡片（SAK 28 无一键解密）。
+复制 S70 卡需在高级界面取消勾选「数据写入保护」。
+
+**如何判断手里的卡**：用 `hf mf info`（Proxmark3）或同类工具读取芯片型号；
+Classic 家族常见 ATQA `0004` + SAK `08`（1K）/ `18`（4K）。
+芯片类型与应用场景无关——同样是“门禁卡”，新旧批次可能分别属于上表的不同行。
+
+## 界面预览
+
+原生 Win32 图形界面，中英双语，三个功能页：
+
+### 复制卡模式
+
+面向常见复制流程的引导式界面：检测连接 → 扫描卡片 → 检测加密 →
+读取原卡（一键解原卡 / 知一密破解 / 已知密钥读）→ 写入新卡（UID/CUID/FUID/普通卡）。
+
+![复制卡模式](docs/screenshot-clone.png)
+
+### 高级操作模式
+
+完整功能面板，八个分组：设备控制、普通卡操作、UID/UFUID 卡操作、C/FUID 卡操作、
+集成辅助工具（差异比较 / MFF08修复 / Hex编辑器）、破解工具（MFOC读 / 知一密 /
+全加密爆破 / 检加密 / 字典测试 / HardNested）、自动流程（一键探测 / 一键爆破 /
+多扇区同密钥）、运行与终端（清终端 / 存日志 / 停运行 / 离线端）。
+
+![高级操作模式](docs/screenshot-advanced.png)
+
+### 软件设置
+
+卡操作开关（自动判断Key / 数据写入保护 / CUID写空卡补丁）、界面设置、
+优化设置（减少找设备延迟 / 指定设备）、HardNested 单线程计算开关、
+多扇区模式弹确认框开关、nfc-bin 工具目录配置。
+
+![软件设置](docs/screenshot-settings.png)
+
+演示视频见 README 顶部链接。
+
 ## Features
 
 - Reimplemented using C++23 and [nfcpp](https://github.com/Redbeanw44602/nfcpp).
