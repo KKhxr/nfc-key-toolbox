@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include <map>
 #include <set>
+#include <utility>
 
 #include <nfcpp/nfc.hpp>
 
@@ -25,6 +27,13 @@ struct InputArguments {
     std::vector<std::uint64_t>       user_keys;
     std::optional<std::uint8_t>      target_sector;
     std::optional<mifare::MifareKey> target_key_type;
+
+    // [Plus] Candidate range / resume support.
+    std::size_t                skip = 0;
+    bool                       skip_explicit = false;
+    std::optional<std::size_t> end;
+    bool                       fresh = false;
+    std::string                dump_candidates;
 };
 
 class PwnHost {
@@ -39,6 +48,10 @@ private:
     void discover_tag();
 
     void prepare();
+
+    // [Plus] Resolve the starting candidate of each pending sector, taking the
+    // progress files into account.
+    void prepare_candidate_ranges();
 
     void test_static_nonce();
 
@@ -77,6 +90,10 @@ private:
     std::set<std::uint64_t> m_keychain;
     std::set<std::uint8_t>  m_sectors_unknown_key_a;
     std::set<std::uint8_t>  m_sectors_unknown_key_b;
+
+    // [Plus] First candidate to test for each pending (sector, key type).
+    std::map<std::pair<std::uint8_t, mifare::MifareKey>, std::size_t>
+        m_candidate_begin;
 };
 
 } // namespace nfcpp

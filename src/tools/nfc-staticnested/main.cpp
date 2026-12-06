@@ -4,21 +4,37 @@
  * This file is part of the NFC++ open source project.
  */
 
+#include <charconv>
 #include <print>
+#include <string>
 
 #include <argparse/argparse.hpp>
-#include <cpptrace/from_current.hpp>
+#ifdef NFCPLUS_NO_CPPTRACE
+#    include "compat/cpptrace_fallback.hpp"
+#else
+#    include <cpptrace/from_current.hpp>
+#endif
 #include <nfcpp/nfc.hpp>
 
+#include "common/candidate_intersect.h"
 #include "pwn_host.h"
 
 #include "utility.h"
+
+#ifdef _WIN32
+// [Plus] The progress / resume messages are UTF-8, so switch the console code
+// page. Declared by hand to keep <windows.h> out of the nfcpp headers.
+extern "C" __declspec(dllimport) int __stdcall
+SetConsoleOutputCP(unsigned int code_page);
+extern "C" __declspec(dllimport) int __stdcall
+SetConsoleCP(unsigned int code_page);
+#endif
 
 using namespace nfcpp;
 using namespace nfcpp::mifare;
 
 auto load_args(int argc, char* argv[]) {
-    argparse::ArgumentParser program("nfc-staticnested", "0.1.0");
+    argparse::ArgumentParser program("nfc-staticnested-plus", "0.2.0");
 
     InputArguments args;
 
@@ -57,6 +73,47 @@ auto load_args(int argc, char* argv[]) {
         .choices("a", "b")
         .help("Specify the target key type.");
 
+    // [Plus] Candidate range / resume support.
+    program.add_argument("-s", "--skip")
+        .metavar("N")
+        .help(
+            "[Plus] Skip the first N candidate keys and start the online "
+            "verification at candidate N+1. Default: 0 (original behavior)."
+        );
+    program.add_argument("-e", "--end")
+        .metavar("N")
+        .help(
+            "[Plus] Only verify the candidate range (skip, N]. Use it to split "
+            "a huge candidate pool between several readers. "
+            "Default: until the end of the pool."
+        );
+    program.add_argument("--fresh")
+        .default_value(false)
+        .implicit_value(true)
+        .help(
+            "[Plus] Ignore and remove progress_<sector>_<keytype>.txt, starting "
+            "from the first candidate."
+        );
+
+    program.add_argument("--dump-candidates")
+        .default_value(std::string{})
+        .help(
+            "[Plus] Write the recovered candidate pool (one 12-hex key per "
+            "line) to this file, so several sectors that share one key can be "
+            "intersected offline."
+        );
+
+    program.add_argument("--intersect")
+        .default_value(std::string{})
+        .help(
+            "[Plus] Offline mode: comma separated candidate files produced by "
+            "--dump-candidates. Prints the keys present in every file and "
+            "writes them to --out. No device is opened."
+        );
+    program.add_argument("--out")
+        .default_value(std::string{})
+        .help("[Plus] Output file for --intersect.");
+
     program.add_description(
         "Staticnested attack implemented in libnfc world. "
     );
@@ -65,6 +122,53 @@ auto load_args(int argc, char* argv[]) {
     );
 
     program.parse_args(argc, argv);
+
+    // [Plus] Offline intersection: pure file work, no device is opened. This is
+    // the "multi-sector same key" step that runs after each sector's attack
+    // dumped its candidate pool.
+    if (auto files = program.get<std::string>("--intersect"); !files.empty()) {
+        std::vector<std::string>             paths;
+        std::vector<std::vector<std::uint64_t>> pools;
+        std::string                          item;
+        for (std::size_t i = 0; i <= files.size(); ++i) {
+            if (i == files.size() || files[i] == ',') {
+                if (!item.empty()) {
+                    paths.push_back(item);
+                    pools.push_back(candidate_intersect::load_candidates(item));
+                    std::println(
+                        "[Plus] {}: {} candidates",
+                        item,
+                        pools.back().size()
+                    );
+                    item.clear();
+                }
+            } else if (files[i] != ' ') {
+                item.push_back(files[i]);
+            }
+        }
+        if (pools.size() < 2) {
+            std::println("[Plus] --intersect needs at least two candidate files.");
+            std::exit(2);
+        }
+        auto result = candidate_intersect::intersect(pools);
+        if (result.empty()) {
+            std::println("[Plus] 未发现复用密钥：{} 个候选池没有交集。", pools.size());
+            std::exit(1);
+        }
+        std::println("[Plus] Intersection: {} key(s)", result.size());
+        for (auto k : result) {
+            std::println("  {}", candidate_intersect::format_key(k));
+        }
+        if (auto out = program.get<std::string>("--out"); !out.empty()) {
+            if (candidate_intersect::write_candidates(out, result)) {
+                std::println("[Plus] Written to {}.", out);
+            } else {
+                std::println("[Plus] Cannot write {}.", out);
+                std::exit(3);
+            }
+        }
+        std::exit(0);
+    }
 
     auto type      = program.get<std::string>("-m");
     args.type      = type == "mini" ? MifareCard::ClassicMini
@@ -80,6 +184,36 @@ auto load_args(int argc, char* argv[]) {
         auto target_key_type = program.get<std::string>("--target-key-type");
         args.target_key_type =
             target_key_type == "a" ? MifareKey::A : MifareKey::B;
+    }
+
+    // [Plus] Parse the candidate range options by hand so that a bad value
+    // yields the usual error message instead of a parser exception.
+    auto parse_count = [&program](const std::string& name) -> std::size_t {
+        auto        text = program.get<std::string>(name);
+        std::size_t value{};
+        auto [ptr, ec] =
+            std::from_chars(text.data(), text.data() + text.size(), value);
+        if (ec != std::errc{} || ptr != text.data() + text.size()) {
+            throw std::runtime_error(
+                "Invalid candidate index for " + name + ": '" + text + "'."
+            );
+        }
+        return value;
+    };
+
+    args.skip_explicit = program.is_used("-s");
+    args.skip          = args.skip_explicit ? parse_count("-s") : 0;
+    if (program.is_used("-e")) {
+        args.end = parse_count("-e");
+    }
+    args.fresh = program.get<bool>("--fresh");
+    args.dump_candidates = program.get<std::string>("--dump-candidates");
+
+    if (args.end && *args.end <= args.skip) {
+        throw std::runtime_error(
+            "--end must be greater than --skip (the tested range is "
+            "(skip, end])."
+        );
     }
 
     for (auto key : args.user_keys) {
@@ -100,6 +234,12 @@ auto load_args(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) CPPTRACE_TRY {
+#ifdef _WIN32
+    // [Plus] UTF-8 console so that the Chinese progress messages are readable.
+    SetConsoleOutputCP(65001);
+    SetConsoleCP(65001);
+#endif
+
     auto args = load_args(argc, argv);
 
     // Start libnfc lifecycle

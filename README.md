@@ -1,3 +1,6 @@
+> **二次开发分支**：本仓库是 [NFC 密钥工具箱](README.zh-CN.md) 的开发分支，
+> 在上游 staticnested 之上增加了候选分片、断点续跑、候选池导出 / 多扇区求交与图形前端。
+> 上游原版说明见下方内容。
 # nfc-staticnested
 
 This project ports the `hf mf staticnested` command from proxmark3 to the libnfc world.

@@ -6,12 +6,16 @@
 
 #include "pwn_host.h"
 
+#include "common/candidate_progress.h"
 #include "common/mifare_dumper.h"
 #include "common/static_nested.h"
 #include "utility.h"
 
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <print>
+#include <string>
 
 namespace nfcpp {
 
@@ -22,6 +26,7 @@ void PwnHost::run() {
     discover_tag();
     prepare();
     if (!no_unknown_keys()) {
+        prepare_candidate_ranges();
         test_static_nonce();
         while (!m_sectors_unknown_key_a.empty()) {
             perform(*m_sectors_unknown_key_a.begin(), MifareKey::A);
@@ -32,6 +37,70 @@ void PwnHost::run() {
     }
     dump_keys();
     dump();
+}
+
+// [Plus] Decide where each pending sector starts: an explicit `--skip` wins,
+// `--fresh` discards the saved progress, otherwise the progress file decides.
+void PwnHost::prepare_candidate_ranges() {
+    auto resolve = [&](std::set<std::uint8_t>& sectors, MifareKey type) {
+        for (auto sector : sectors) {
+            auto path     = candidate_progress::filename(sector, type);
+            auto recorded = candidate_progress::load(path);
+            auto decision = candidate_progress::resolve_begin(
+                m_args.skip,
+                m_args.skip_explicit,
+                m_args.fresh,
+                recorded
+            );
+
+            switch (decision.source) {
+            case candidate_progress::BeginSource::FreshStart:
+                if (recorded) {
+                    candidate_progress::remove(path);
+                    std::println(
+                        "[Plus] --fresh: ignoring and removing {} "
+                        "(recorded {}).",
+                        path,
+                        *recorded
+                    );
+                }
+                break;
+            case candidate_progress::BeginSource::ExplicitSkip:
+                if (recorded) {
+                    std::println(
+                        "[Plus] --skip {} given, ignoring progress file {} "
+                        "(recorded {}).",
+                        m_args.skip,
+                        path,
+                        *recorded
+                    );
+                }
+                break;
+            case candidate_progress::BeginSource::Progress: {
+                std::println(
+                    "[Plus] 从第 {} 个候选继续 ({}).",
+                    decision.begin + 1,
+                    path
+                );
+                if (m_args.end && decision.begin >= *m_args.end) {
+                    std::println(
+                        "[Plus] 进度 {} 已到达该分片末尾 {}。",
+                        decision.begin,
+                        *m_args.end
+                    );
+                }
+                break;
+            }
+            case candidate_progress::BeginSource::FirstCandidate:
+                break;
+            }
+
+            m_candidate_begin.emplace(std::pair{sector, type}, decision.begin);
+        }
+    };
+
+    resolve(m_sectors_unknown_key_a, MifareKey::A);
+    resolve(m_sectors_unknown_key_b, MifareKey::B);
 }
 
 void PwnHost::discover_tag() {
@@ -195,6 +264,36 @@ bool PwnHost::check_fm11rf08s_backdoor() {
 }
 
 void PwnHost::perform(std::uint8_t target_sector, MifareKey target_key_type) {
+    auto& wait_to_erase = target_key_type == MifareKey::A
+                            ? m_sectors_unknown_key_a
+                            : m_sectors_unknown_key_b;
+
+    // [Plus] Range of candidates to verify in this run.
+    static_nested::CandidateRange range;
+    if (auto it = m_candidate_begin.find({target_sector, target_key_type});
+        it != m_candidate_begin.end()) {
+        range.begin = it->second;
+    } else {
+        range.begin = m_args.skip;
+    }
+    range.end           = m_args.end.value_or(range.end);
+    range.progress_file = candidate_progress::filename(target_sector, target_key_type);
+    range.dump_candidates = m_args.dump_candidates;
+
+    if (range.end <= range.begin) {
+        // [Plus] An exhausted shard must not spin forever on the same sector.
+        std::println(
+            "\r\033[2K[Plus] Candidate range is empty (skip={}, end={}), "
+            "skipping sector {} key {}.",
+            range.begin,
+            range.end,
+            target_sector,
+            target_key_type == MifareKey::A ? "A" : "B"
+        );
+        wait_to_erase.erase(target_sector);
+        return;
+    }
+
     std::println("Attacking sector {} key {}...", target_sector, target_key_type == MifareKey::A ? "A" : "B");
     auto result = static_nested::execute(
         m_initiator,
@@ -204,7 +303,8 @@ void PwnHost::perform(std::uint8_t target_sector, MifareKey target_key_type) {
         m_valid_key.key,
         sector_to_block(target_sector),
         target_key_type,
-        m_args.force_detect_distance
+        m_args.force_detect_distance,
+        range
     );
     if (!result.success) {
         throw std::runtime_error("\r\033[2KNo valid key found.");
@@ -215,9 +315,6 @@ void PwnHost::perform(std::uint8_t target_sector, MifareKey target_key_type) {
         result.key,
         result.tested_key_count
     );
-    auto& wait_to_erase = target_key_type == MifareKey::A
-                            ? m_sectors_unknown_key_a
-                            : m_sectors_unknown_key_b;
     wait_to_erase.erase(target_sector);
     on_new_key(result.key);
     if (target_key_type == MifareKey::A) {

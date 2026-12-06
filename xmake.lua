@@ -31,6 +31,11 @@ target('platform_workarounds')
     if is_plat('mingw') then
         -- cf https://stackoverflow.com/questions/78452682/stdprintln-print-not-working-in-winlibs-mingw-gcc-14-1
         add_syslinks('stdc++exp', {public = true})
+        -- [Plus] Link the mingw runtime statically so the produced executable
+        -- only depends on the system DLLs (plus libnfc, if built as a DLL).
+        add_ldflags('-static', {public = true})
+        add_ldflags('-static-libgcc', {public = true})
+        add_ldflags('-static-libstdc++', {public = true})
     end
     if is_plat('macosx') then
         -- macosx release will include the runtime library (libnfc).
@@ -44,6 +49,8 @@ target('platform_workarounds')
 
 target('nfc-staticnested')
     set_kind('binary')
+    -- [Plus] The Plus flavor ships as nfc-staticnested-plus.exe.
+    set_filename('nfc-staticnested-plus.exe')
     add_includedirs('src')
     add_packages(
         'argparse',
@@ -62,6 +69,31 @@ target('nfc-isen')
     add_files(
         'src/tools/nfc-isen/*.cpp'
     )
+    add_deps('platform_workarounds')
+
+-- [Plus] Hardware-free self test for the candidate slicing / resume logic.
+-- Build it explicitly with `xmake build nfc-progress-test`.
+target('nfc-progress-test')
+    set_kind('binary')
+    set_default(false)
+    set_filename('nfc-progress-test.exe')
+    add_includedirs('src')
+    add_files(
+        'tests/progress_test.cpp'
+    )
+    add_deps('platform_workarounds')
+
+-- [Plus] GUI frontend for the nfc-bin tool set + nfc-staticnested-plus.
+-- Pure Win32: no extra packages, only system import libraries.
+target('nfc-key-toolbox')
+    set_kind('binary')
+    set_filename('nfc-key-toolbox.exe')
+    add_includedirs('gui')
+    add_files('gui/*.cpp')
+    add_syslinks('comctl32', 'comdlg32', 'shell32', 'ole32', 'gdi32', 'user32')
+    if is_plat('mingw') then
+        add_ldflags('-municode', '-mwindows', {force = true})
+    end
     add_deps('platform_workarounds')
 
 package('nfcpp', function ()

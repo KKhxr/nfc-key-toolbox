@@ -4,12 +4,19 @@
  * This file is part of the NFC++ open source project.
  */
 
+#include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <format>
+#include <fstream>
 #include <future>
+#include <span>
+#include <string>
 #include <thread>
 
 #include <nfcpp/nfc.hpp>
 
+#include "common/candidate_progress.h"
 #include "common/static_nested.h"
 
 #include "utility.h"
@@ -74,6 +81,17 @@ auto collect_data(
         mf_initiator.encrypted_nonce(cipher, target_key_type, target_block);
 
     ks_b = nt_enc3 ^ nt_b;
+
+    // [Plus] Two samples with an identical keystream are one sample: the pool
+    // cannot shrink below ~2^16 and the run burns hours. Warn loudly.
+    if (ks_b == ks_a) {
+        std::println(
+            "[Plus] Warning: both samples share the keystream {:08X}; they are "
+            "not independent, so the candidate pool will not shrink. Re-sample "
+            "with another lever key or another sector.",
+            ks_a
+        );
+    }
 
     return ret;
 }
@@ -171,6 +189,10 @@ auto find_intersection(
     return ret;
 }
 
+// [Plus] Number of verified candidates between two progress file updates.
+constexpr std::size_t progress_save_interval =
+    candidate_progress::save_interval;
+
 std::optional<std::uint64_t> test_candidate_keys_worker(
     std::stop_token                      token,
     std::atomic<std::size_t>&            progress,
@@ -178,7 +200,9 @@ std::optional<std::uint64_t> test_candidate_keys_worker(
     const ISO14443ACard&                 card,
     std::uint8_t                         target_block,
     MifareKey                            target_key_type,
-    std::span<const MifareCrypto1Cipher> candidates
+    std::span<const MifareCrypto1Cipher> candidates,
+    std::size_t                          base,
+    std::string                          progress_file
 ) {
     MifareCrypto1Cipher cipher;
     for (auto candidate : candidates) {
@@ -190,7 +214,13 @@ std::optional<std::uint64_t> test_candidate_keys_worker(
             return key;
         }
 
-        progress.fetch_add(1, std::memory_order_relaxed);
+        auto verified = progress.fetch_add(1, std::memory_order_relaxed) + 1;
+
+        // [Plus] Save the checkpoint; `base` keeps the position global.
+        if (!progress_file.empty()
+            && verified % progress_save_interval == 0) {
+            candidate_progress::save(progress_file, base + verified);
+        }
     }
     return std::nullopt;
 }
@@ -198,6 +228,7 @@ std::optional<std::uint64_t> test_candidate_keys_worker(
 void test_candidate_keys_reporter(
     std::stop_token           token,
     std::atomic<std::size_t>& progress,
+    std::size_t               begin,
     std::size_t               total_candidates
 ) {
     using namespace std::chrono;
@@ -206,23 +237,35 @@ void test_candidate_keys_reporter(
 
     while (!token.stop_requested()) {
         auto current_progress = progress.load(std::memory_order_relaxed);
-        auto current_time     = steady_clock::now();
+
+        // [Plus] `current_position` is global, `current_progress` is local to
+        // the tested range.
+        auto current_position = begin + current_progress;
+
+        auto current_time = steady_clock::now();
         auto past_time    = duration_cast<seconds>(current_time - start_time);
-        auto reader_speed = static_cast<double>(current_progress)
-                          / static_cast<double>(past_time.count());
-        auto estimated_time_s = seconds(
-            static_cast<std::uint32_t>(
-                (total_candidates - current_progress) / reader_speed
-            )
-        );
+        auto reader_speed = past_time.count() > 0
+                          ? static_cast<double>(current_progress)
+                                / static_cast<double>(past_time.count())
+                          : 0.0;
+
+        auto remaining = total_candidates > current_position
+                       ? total_candidates - current_position
+                       : 0uz;
+        auto estimated_time_s = reader_speed > 0.0
+            ? util::format_duration(seconds(static_cast<std::uint64_t>(
+                  static_cast<double>(remaining) / reader_speed
+              )))
+            : std::string("unknown");
 
         std::print(
-            "\r\r\033[2KTesting keys... ({}/{}) {:.2f} keys/s, estimated time: "
+            "\r\r\033[2KTesting keys... ({}/{}){} {:.2f} keys/s, estimated time: "
             "{}. (worst-case scenario)",
-            current_progress,
+            current_position,
             total_candidates,
+            begin > 0 ? std::format("  [已跳过 {}]", begin) : std::string{},
             reader_speed,
-            util::format_duration(seconds(estimated_time_s))
+            estimated_time_s
         );
         std::fflush(stdout);
 
@@ -240,7 +283,8 @@ StaticNestedResult execute(
     std::uint64_t           key,
     std::uint8_t            target_block,
     MifareKey               target_key_type,
-    bool                    force_detect_distance
+    bool                    force_detect_distance,
+    CandidateRange          range
 ) {
     using namespace std::chrono;
 
@@ -288,7 +332,48 @@ StaticNestedResult execute(
 
     auto candidate_states =
         find_intersection(rolled_back_states_a, rolled_back_states_b);
-    std::println("Found {} candidate keys.", candidate_states.size());
+    const auto total_candidates = candidate_states.size();
+
+    // [Plus] Clamp the requested range onto the recovered candidate pool.
+    auto begin = std::min(range.begin, total_candidates);
+    auto end   = std::min(range.end, total_candidates);
+    if (end < begin) {
+        end = begin;
+    }
+
+    std::println("Found {} candidate keys.", total_candidates);
+
+    // [Plus] Optional dump of the whole candidate pool for offline intersection.
+    if (!range.dump_candidates.empty()) {
+        if (std::ofstream ofs(range.dump_candidates, std::ios::trunc); ofs) {
+            for (const auto& st : candidate_states) {
+                std::println(ofs, "{:012X}", static_cast<unsigned long long>(st.get_lfsr()));
+            }
+            std::println("[Plus] Candidates written to {}.", range.dump_candidates);
+        } else {
+            std::println("[Plus] Cannot write candidates to {}.", range.dump_candidates);
+        }
+    }
+    if (begin != 0 || end != total_candidates) {
+        std::println(
+            "[Plus] Testing candidates [{}, {}] out of {} ({} keys).",
+            begin + 1,
+            end,
+            total_candidates,
+            end - begin
+        );
+    }
+    if (!range.progress_file.empty()) {
+        std::println(
+            "[Plus] Progress file: {} (saved every {} tested keys).",
+            range.progress_file,
+            progress_save_interval
+        );
+    }
+
+    std::span<const MifareCrypto1Cipher> candidates =
+        std::span<const MifareCrypto1Cipher>(candidate_states)
+            .subspan(begin, end - begin);
 
     std::atomic<std::size_t> progress{};
 
@@ -304,13 +389,16 @@ StaticNestedResult execute(
         std::cref(card),
         target_block,
         target_key_type,
-        candidate_states
+        candidates,
+        begin,
+        range.progress_file
     );
 
     std::jthread reporter(
         test_candidate_keys_reporter,
         std::ref(progress),
-        candidate_states.size()
+        begin,
+        end
     );
 
     while (true) {
@@ -324,6 +412,21 @@ StaticNestedResult execute(
     auto end_time = steady_clock::now();
 
     auto attack_result = worker_future.get();
+
+    // [Plus] The progress file is only meaningful while work remains: remove it
+    // when the key has been found or when the whole range has been verified.
+    if (!range.progress_file.empty()) {
+        const auto verified = progress.load(std::memory_order_relaxed);
+        if (attack_result.has_value() || begin + verified >= end) {
+            candidate_progress::remove(range.progress_file);
+        } else {
+            std::println(
+                "\r\033[2K[Plus] Progress saved: next candidate {}, file {}.",
+                begin + verified + 1,
+                range.progress_file
+            );
+        }
+    }
 
     return {
         attack_result.has_value(),
