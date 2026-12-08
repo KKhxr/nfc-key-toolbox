@@ -71,7 +71,7 @@ Classic 家族常见 ATQA `0004` + SAK `08`（1K）/ `18`（4K）。
 
 ![软件设置](docs/screenshot-settings.png)
 
-演示视频见 README 顶部链接。
+演示视频见 README 顶部链接。命令行用法（分片 / 续跑 / 求交的完整示例）见 [docs/命令行使用示例.md](docs/命令行使用示例.md)。
 
 ## Features
 
